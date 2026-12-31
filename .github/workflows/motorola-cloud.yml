@@ -41,7 +41,7 @@ jobs:
       - name: Install Android system image
         shell: bash
         run: |
-          set -euo pipefail
+          set -eu
           yes | sdkmanager --licenses >/dev/null
           sdkmanager \
             "platform-tools" \
