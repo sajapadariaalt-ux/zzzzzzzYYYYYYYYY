@@ -118,9 +118,7 @@ jobs:
           # O executável "emulator" é um launcher: ele configura LD_LIBRARY_PATH
           # com as bibliotecas privadas em lib64/ e Qt antes de iniciar o QEMU.
           # Executar ldd sem esse caminho produz falsos "not found" (como no run #5).
-          QEMU_BIN="$(find "$SDK_ROOT/emulator/qemu" -type f \
-            \\( -name qemu-system-x86_64 -o -name qemu-system-x86_64-headless \\) \
-            -print -quit)"
+          QEMU_BIN="$(find "$SDK_ROOT/emulator/qemu" -type f -name qemu-system-x86_64 -print -quit)"
           if [ -z "$QEMU_BIN" ]; then
             echo "Binário QEMU x86_64 não encontrado em $SDK_ROOT/emulator/qemu."
             find "$SDK_ROOT/emulator/qemu" -maxdepth 3 -type f -name 'qemu-system-*' -print || true
@@ -132,7 +130,7 @@ jobs:
             EMULATOR_LIBS="$EMULATOR_LIBS:$SDK_ROOT/emulator/lib64/gles_swiftshader"
           fi
           QEMU_LDD="$(env LD_LIBRARY_PATH="$EMULATOR_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$QEMU_BIN" 2>&1 || true)"
-          printf '%s\\n' "$QEMU_LDD"
+          printf '%s\n' "$QEMU_LDD"
           if grep -q "not found" <<< "$QEMU_LDD"; then
             echo "Dependência ausente no QEMU mesmo com as bibliotecas oficiais do SDK no caminho."
             exit 1
