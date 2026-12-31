@@ -212,13 +212,17 @@ jobs:
 
           set_avd_value "hw.device.manufacturer" "motorola"
           set_avd_value "hw.device.name" "Motorola Edge"
-          set_avd_value "hw.lcd.width" "720"
-          set_avd_value "hw.lcd.height" "1600"
-          set_avd_value "hw.lcd.density" "320"
+          set_avd_value "hw.lcd.width" "1280"
+          set_avd_value "hw.lcd.height" "720"
+          set_avd_value "hw.lcd.density" "240"
           set_avd_value "hw.ramSize" "4096"
           set_avd_value "hw.cpu.ncore" "4"
           set_avd_value "hw.keyboard" "yes"
           set_avd_value "hw.gpu.enabled" "yes"
+          set_avd_value "hw.initialOrientation" "landscape"
+          set_avd_value "hw.accelerometer" "yes"
+          set_avd_value "hw.gyroscope" "yes"
+          set_avd_value "hw.sensors.orientation" "yes"
 
           test -f "$AVD_DIR/config.ini"
           emulator -list-avds | grep -Fx "Motorola_Edge_Profile"
@@ -263,7 +267,7 @@ jobs:
             exit 1
           fi
 
-          Xvfb :99 -screen 0 1280x1800x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
+          Xvfb :99 -screen 0 1600x900x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
           XVFB_PID=$!
           for i in $(seq 1 20); do
             if xdpyinfo -display :99 >/dev/null 2>&1; then
@@ -325,9 +329,12 @@ jobs:
 
           adb shell settings put system screen_off_timeout 2147483647
           adb shell settings put global stay_on_while_plugged_in 7
-          adb shell wm size 720x1600
-          adb shell wm density 320
-          echo "Android inicializado com sucesso."
+          # Landscape inicial, mas mantém rotação automática por acelerômetro.
+          adb shell wm size 1280x720
+          adb shell wm density 240
+          adb shell settings put system accelerometer_rotation 1
+          adb shell settings put system screen_rotation 0
+          echo "Android inicializado em landscape com rotação automática habilitada."
 
       - name: Start authenticated VNC on Tailscale only
         shell: bash
@@ -359,9 +366,11 @@ jobs:
             -rfbauth /tmp/motorola-vnc.pass \
             -forever \
             -shared \
-            -noxdamage \
-            -defer 10 \
-            -wait 10 \
+            -defer 5 \
+            -wait 5 \
+            -wait_ui 1 \
+            -setdefer 1 \
+            -nowait_bog \
             -threads \
             >/tmp/x11vnc.log 2>&1 &
           VNC_PID=$!
