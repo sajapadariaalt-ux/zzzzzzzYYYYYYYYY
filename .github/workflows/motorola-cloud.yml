@@ -19,23 +19,29 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: motorola-cloud-session
+  cancel-in-progress: true
+
 jobs:
   android-remote:
     name: Start virtual Android
     runs-on: ubuntu-24.04
-    timeout-minutes: 195
+    timeout-minutes: 240
 
     steps:
-      - name: Install display and VNC packages
+      - name: Install X11 and VNC server
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc novnc websockify
+          sudo apt-get install -y xvfb x11vnc
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android system image
+        shell: bash
         run: |
+          set -euo pipefail
           yes | sdkmanager --licenses >/dev/null
           sdkmanager \
             "platform-tools" \
@@ -43,8 +49,14 @@ jobs:
             "system-images;android-35;google_apis;x86_64" \
             "emulator"
 
+          command -v adb
+          command -v emulator
+          command -v avdmanager
+
       - name: Create Motorola-style virtual device
+        shell: bash
         run: |
+          set -euo pipefail
           echo "no" | avdmanager create avd \
             --name Motorola_Edge_Profile \
             --package "system-images;android-35;google_apis;x86_64" \
@@ -52,16 +64,29 @@ jobs:
             --force
 
           AVD_DIR="$HOME/.android/avd/Motorola_Edge_Profile.avd"
-          cat >> "$AVD_DIR/config.ini" <<'EOF'
-          hw.device.manufacturer=motorola
-          hw.device.name=Motorola Edge
-          hw.lcd.width=1080
-          hw.lcd.height=2400
-          hw.lcd.density=420
-          hw.ramSize=4096
-          hw.keyboard=yes
-          hw.gpu.enabled=yes
-          EOF
+          touch "$AVD_DIR/config.ini"
+
+          set_avd_value() {
+            local key="$1"
+            local value="$2"
+            if grep -q "^\${key}=" "$AVD_DIR/config.ini"; then
+              sed -i "s|^\${key}=.*|\${key}=\${value}|" "$AVD_DIR/config.ini"
+            else
+              printf '%s=%s\\n' "$key" "$value" >> "$AVD_DIR/config.ini"
+            fi
+          }
+
+          set_avd_value "hw.device.manufacturer" "motorola"
+          set_avd_value "hw.device.name" "Motorola Edge"
+          set_avd_value "hw.lcd.width" "720"
+          set_avd_value "hw.lcd.height" "1600"
+          set_avd_value "hw.lcd.density" "320"
+          set_avd_value "hw.ramSize" "4096"
+          set_avd_value "hw.cpu.ncore" "4"
+          set_avd_value "hw.keyboard" "yes"
+          set_avd_value "hw.gpu.enabled" "yes"
+
+          echo "AVD criado. Perfil visual Motorola; imagem-base Google APIs Android 15."
 
       - name: Connect runner to Tailscale
         uses: tailscale/github-action@v4
@@ -69,48 +94,80 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
 
       - name: Start virtual display and Android emulator
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           export DISPLAY=:99
+
+          if [ ! -e /dev/kvm ]; then
+            echo "KVM não está disponível neste runner; interrompendo para evitar uma sessão extremamente lenta."
+            exit 1
+          fi
+
           Xvfb :99 -screen 0 1280x800x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
+          XVFB_PID=$!
           sleep 2
+          kill -0 "$XVFB_PID"
+
+          emulator -accel-check
 
           emulator -avd Motorola_Edge_Profile \
-            -gpu swiftshader_indirect \
+            -gpu swiftshader \
             -no-audio \
             -no-boot-anim \
             -no-snapshot \
+            -no-snapshot-save \
             -camera-back none \
             -camera-front none \
             -memory 4096 \
             -cores 4 >/tmp/emulator.log 2>&1 &
+          EMULATOR_PID=$!
 
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            BOOTED="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
-            if [ "$BOOTED" = "1" ]; then
+          if ! timeout 180 adb wait-for-device; then
+            echo "ADB não detectou o emulador dentro de 3 minutos."
+            tail -n 120 /tmp/emulator.log || true
+            exit 1
+          fi
+
+          BOOTED=false
+          for i in $(seq 1 180); do
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "O processo do emulador encerrou inesperadamente."
+              tail -n 160 /tmp/emulator.log || true
+              exit 1
+            fi
+
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then
+              BOOTED=true
               break
             fi
             sleep 5
           done
 
-          if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != "1" ]; then
-            echo "Android não concluiu a inicialização."
-            tail -n 100 /tmp/emulator.log || true
+          if [ "$BOOTED" != "true" ]; then
+            echo "Android não concluiu a inicialização em 15 minutos."
+            tail -n 160 /tmp/emulator.log || true
             exit 1
           fi
 
           adb shell settings put system screen_off_timeout 2147483647
           adb shell settings put global stay_on_while_plugged_in 7
-          echo "Android inicializado."
+          adb shell wm size 720x1600
+          adb shell wm density 320
+          echo "Android inicializado com sucesso."
 
-      - name: Start remote screen access
+      - name: Start authenticated VNC on Tailscale only
+        shell: bash
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
         run: |
+          set -euo pipefail
           export DISPLAY=:99
-          x11vnc -display :99 -localhost -forever -shared -nopw -quiet -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
-          sleep 2
-          websockify --web=/usr/share/novnc 0.0.0.0:6080 localhost:5900 >/tmp/novnc.log 2>&1 &
-          sleep 3
+
+          if [[ ! "${VNC_PASSWORD:-}" =~ ^[A-Za-z0-9]{8}$ ]]; then
+            echo "Configure o secret VNC_PASSWORD com exatamente 8 letras/números."
+            exit 1
+          fi
 
           TAILSCALE_IP="$(tailscale ip -4 | head -n 1)"
           if [ -z "$TAILSCALE_IP" ]; then
@@ -118,14 +175,47 @@ jobs:
             exit 1
           fi
 
+          umask 077
+          x11vnc -storepasswd "$VNC_PASSWORD" /tmp/motorola-vnc.pass >/dev/null
+          unset VNC_PASSWORD
+
+          x11vnc \
+            -display :99 \
+            -listen "$TAILSCALE_IP" \
+            -rfbport 5900 \
+            -rfbauth /tmp/motorola-vnc.pass \
+            -forever \
+            -shared \
+            -noxdamage \
+            -defer 10 \
+            -wait 10 \
+            -threads \
+            >/tmp/x11vnc.log 2>&1 &
+          VNC_PID=$!
+
+          sleep 3
+          if ! kill -0 "$VNC_PID" 2>/dev/null; then
+            echo "O servidor VNC não iniciou."
+            cat /tmp/x11vnc.log || true
+            exit 1
+          fi
+
+          if ! timeout 5 bash -c ":</dev/tcp/$TAILSCALE_IP/5900" 2>/dev/null; then
+            echo "A porta VNC 5900 não abriu no IP Tailscale."
+            cat /tmp/x11vnc.log || true
+            exit 1
+          fi
+
           echo "=============================================="
           echo "MOTOROLA CLOUD ESTÁ PRONTO"
-          echo "Abra no navegador do Android:"
-          echo "http://${TAILSCALE_IP}:6080/vnc.html?autoconnect=true&resize=scale"
+          echo "No AVNC, conecte em: $TAILSCALE_IP"
+          echo "Porta: 5900"
+          echo "Senha: valor do secret VNC_PASSWORD"
           echo "=============================================="
-          echo "A tela só deve ser acessada pela sua rede Tailscale."
+          echo "A conexão VNC está vinculada ao IP Tailscale do runner."
 
       - name: Keep Android session alive
+        shell: bash
         run: |
           MINUTES="${{ inputs.session_minutes }}"
           echo "Sessão ativa por até ${MINUTES} minutos."
