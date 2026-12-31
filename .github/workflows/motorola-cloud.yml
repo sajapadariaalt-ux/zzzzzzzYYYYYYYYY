@@ -48,8 +48,25 @@ jobs:
         run: |
           set -euo pipefail
 
-          # setup-android@v4 já aceita as licenças do Android SDK.
-          # Evita "yes | sdkmanager --licenses", que pode gerar Broken pipe com pipefail.
+          # Resolve o SDK instalado pela action e disponibiliza todas as ferramentas
+          # também nesta etapa (cada etapa do GitHub Actions usa um shell novo).
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export PATH="$SDK_ROOT/emulator:$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+
+          # setup-android@v4 aceita algumas licenças, mas sdkmanager pode exigir
+          # outras licenças de pacotes. Aceita-as sem deixar o SIGPIPE do yes
+          # derrubar a etapa quando sdkmanager termina de ler.
+          set +o pipefail
+          yes | sdkmanager --licenses
+          SDK_LICENSE_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$SDK_LICENSE_STATUS" -ne 0 ]; then
+            echo "Não foi possível aceitar as licenças do Android SDK."
+            exit "$SDK_LICENSE_STATUS"
+          fi
+
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
@@ -59,9 +76,10 @@ jobs:
           command -v adb
           command -v emulator
           command -v avdmanager
-          test -d "$ANDROID_SDK_ROOT/platforms/android-35"
-          test -d "$ANDROID_SDK_ROOT/system-images/android-35/google_apis/x86_64"
-          test -x "$ANDROID_SDK_ROOT/emulator/emulator"
+          test -d "$SDK_ROOT/platforms/android-35"
+          test -d "$SDK_ROOT/system-images/android-35/google_apis/x86_64"
+          test -x "$SDK_ROOT/emulator/emulator"
+          echo "Android SDK validado em: $SDK_ROOT"
 
       - name: Create Motorola-style virtual device
         shell: bash
