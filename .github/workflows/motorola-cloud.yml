@@ -55,11 +55,15 @@ jobs:
           echo "Secrets presentes e runner x86_64 confirmado."
           df -h "$RUNNER_TEMP"
 
-      - name: Install X11 and VNC server
+      - name: Install X11, VNC and emulator runtime libraries
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb x11vnc x11-utils
+          # libpulse0 é uma dependência dinâmica do QEMU usado pelo Android Emulator,
+          # inclusive quando o áudio do emulador é desativado com -no-audio.
+          sudo apt-get install -y --no-install-recommends \
+            xvfb x11vnc x11-utils libpulse0
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -87,9 +91,7 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          # setup-android@v4 aceita algumas licenças, mas sdkmanager pode exigir
-          # outras licenças de pacotes. Aceita-as sem deixar o SIGPIPE do yes
-          # derrubar a etapa quando sdkmanager termina de ler.
+          # Aceita as licenças sem deixar o SIGPIPE do yes derrubar a etapa.
           set +o pipefail
           yes | sdkmanager --licenses
           SDK_LICENSE_STATUS=${PIPESTATUS[1]}
@@ -112,7 +114,21 @@ jobs:
           test -x "$SDK_ROOT/emulator/emulator"
           test -x "$SDK_TOOLS_DIR/avdmanager"
           "$SDK_ROOT/emulator/emulator" -version
-          echo "Android SDK validado em: $SDK_ROOT"
+
+          # Verifica as bibliotecas dinâmicas do QEMU antes de tentar iniciar
+          # o AVD, para que uma dependência ausente apareça nesta etapa.
+          QEMU_BIN="$(find "$SDK_ROOT/emulator" -type f -name qemu-system-x86_64 -print -quit)"
+          if [ -z "$QEMU_BIN" ]; then
+            echo "Binário qemu-system-x86_64 não encontrado no pacote emulator."
+            exit 1
+          fi
+          QEMU_LDD="$(ldd "$QEMU_BIN" 2>&1 || true)"
+          printf '%s\n' "$QEMU_LDD"
+          if grep -q "not found" <<< "$QEMU_LDD"; then
+            echo "Há bibliotecas compartilhadas ausentes para o QEMU."
+            exit 1
+          fi
+          echo "Android SDK e dependências dinâmicas do QEMU validados em: $SDK_ROOT"
 
       - name: Create Motorola-style virtual device
         shell: bash
@@ -179,7 +195,7 @@ jobs:
           emulator -accel-check
           ls -l /dev/kvm
           echo "Acesso ao KVM confirmado."
-          
+
       - name: Start virtual display and Android emulator
         shell: bash
         run: |
