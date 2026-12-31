@@ -105,10 +105,51 @@ jobs:
             exit "$SDK_LICENSE_STATUS"
           fi
 
+          # Instala primeiro os componentes menores e independentes.
           sdkmanager --sdk_root="$SDK_ROOT" --install \
             "platforms;android-35" \
-            "system-images;android-35;google_apis;x86_64" \
             "emulator"
+
+          # A imagem do sistema é um ZIP grande servido pelo repositório Google.
+          # O sdkmanager pode deixar arquivos parciais e sair com erro durante
+          # a extração; cada nova tentativa precisa começar com o pacote e scratch limpos.
+          SYSTEM_IMAGE="system-images;android-35;google_apis;x86_64"
+          SYSTEM_IMAGE_DIR="$SDK_ROOT/system-images/android-35/google_apis/x86_64"
+          IMAGE_READY=false
+
+          for attempt in 1 2 3; do
+            echo "Instalando imagem Android 15 (tentativa $attempt/3)..."
+
+            if [ -d "$SYSTEM_IMAGE_DIR" ]; then
+              rm -rf "$SYSTEM_IMAGE_DIR"
+            fi
+            if [ -d "$SDK_ROOT/.temp" ]; then
+              find "$SDK_ROOT/.temp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+            fi
+
+            if sdkmanager --sdk_root="$SDK_ROOT" --install "$SYSTEM_IMAGE"; then
+              if [ -s "$SYSTEM_IMAGE_DIR/system.img" ] && [ -s "$SYSTEM_IMAGE_DIR/ramdisk.img" ]; then
+                IMAGE_READY=true
+                echo "Imagem Android instalada e arquivos principais validados."
+                break
+              fi
+              echo "sdkmanager terminou, mas a imagem está incompleta."
+            else
+              echo "Falha do sdkmanager ao baixar/descompactar a imagem."
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Limpando pacote parcial antes de tentar novamente..."
+              sleep $((attempt * 10))
+            fi
+          done
+
+          if [ "$IMAGE_READY" != "true" ]; then
+            echo "Não foi possível instalar uma imagem Android íntegra após 3 tentativas."
+            echo "Conteúdo restante do diretório de imagem:"
+            ls -lah "$SYSTEM_IMAGE_DIR" 2>/dev/null || true
+            exit 1
+          fi
 
           command -v adb
           command -v emulator
