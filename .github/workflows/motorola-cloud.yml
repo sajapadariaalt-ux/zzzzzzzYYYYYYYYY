@@ -33,10 +33,33 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Validate secrets and runner
+        shell: bash
+        env:
+          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAILSCALE_AUTHKEY:-}" ]; then
+            echo "Secret TAILSCALE_AUTHKEY ausente."
+            exit 1
+          fi
+          if [[ ! "${VNC_PASSWORD:-}" =~ ^[A-Za-z0-9]{8}$ ]]; then
+            echo "Secret VNC_PASSWORD precisa ter exatamente 8 letras/números."
+            exit 1
+          fi
+          if [ "$(uname -m)" != "x86_64" ]; then
+            echo "Arquitetura inesperada para a imagem Android x86_64: $(uname -m)"
+            exit 1
+          fi
+          echo "Secrets presentes e runner x86_64 confirmado."
+          df -h "$RUNNER_TEMP"
+
       - name: Install X11 and VNC server
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc x11-utils
+          sudo apt-get install -y --no-install-recommends xvfb x11vnc x11-utils
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -57,6 +80,13 @@ jobs:
           export ANDROID_SDK_ROOT="$SDK_ROOT"
           export PATH="$SDK_ROOT/emulator:$SDK_TOOLS_DIR:$SDK_ROOT/platform-tools:$PATH"
 
+          # O PATH de um shell não passa automaticamente para a próxima etapa.
+          # GITHUB_PATH/GITHUB_ENV tornam os caminhos e variáveis persistentes no job.
+          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          echo "$SDK_TOOLS_DIR" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
           # setup-android@v4 aceita algumas licenças, mas sdkmanager pode exigir
           # outras licenças de pacotes. Aceita-as sem deixar o SIGPIPE do yes
           # derrubar a etapa quando sdkmanager termina de ler.
@@ -69,8 +99,7 @@ jobs:
             exit "$SDK_LICENSE_STATUS"
           fi
 
-          sdkmanager --install \
-            "platform-tools" \
+          sdkmanager --sdk_root="$SDK_ROOT" --install \
             "platforms;android-35" \
             "system-images;android-35;google_apis;x86_64" \
             "emulator"
@@ -81,17 +110,20 @@ jobs:
           test -d "$SDK_ROOT/platforms/android-35"
           test -d "$SDK_ROOT/system-images/android-35/google_apis/x86_64"
           test -x "$SDK_ROOT/emulator/emulator"
+          test -x "$SDK_TOOLS_DIR/avdmanager"
+          "$SDK_ROOT/emulator/emulator" -version
           echo "Android SDK validado em: $SDK_ROOT"
 
       - name: Create Motorola-style virtual device
         shell: bash
         run: |
           set -euo pipefail
-          echo "no" | avdmanager create avd \
+          command -v avdmanager
+          command -v emulator
+          avdmanager create avd \
             --name Motorola_Edge_Profile \
             --package "system-images;android-35;google_apis;x86_64" \
-            --device pixel_6 \
-            --force
+            --force <<< "no"
 
           AVD_DIR="$HOME/.android/avd/Motorola_Edge_Profile.avd"
           touch "$AVD_DIR/config.ini"
@@ -116,7 +148,9 @@ jobs:
           set_avd_value "hw.keyboard" "yes"
           set_avd_value "hw.gpu.enabled" "yes"
 
-          echo "AVD criado. Perfil visual Motorola; imagem-base Google APIs Android 15."
+          test -f "$AVD_DIR/config.ini"
+          emulator -list-avds | grep -Fx "Motorola_Edge_Profile"
+          echo "AVD criado e validado. Perfil visual Motorola; imagem-base Google APIs Android 15."
 
       - name: Connect runner to Tailscale
         uses: tailscale/github-action@v4
@@ -136,12 +170,19 @@ jobs:
             exit 1
           fi
 
+          if [ ! -e /dev/kvm ]; then
+            echo "Este runner não disponibilizou /dev/kvm; aceleração KVM indisponível."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
           if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
             echo "O usuário do runner não tem acesso de leitura/escrita ao KVM."
             ls -l /dev/kvm
             exit 1
           fi
 
+          emulator -accel-check
+          ls -l /dev/kvm
           echo "Acesso ao KVM confirmado."
           
       - name: Start virtual display and Android emulator
@@ -157,9 +198,14 @@ jobs:
 
           Xvfb :99 -screen 0 1280x1800x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
           XVFB_PID=$!
-          for i in $(seq 1 15); do
+          for i in $(seq 1 20); do
             if xdpyinfo -display :99 >/dev/null 2>&1; then
               break
+            fi
+            if ! kill -0 "$XVFB_PID" 2>/dev/null; then
+              echo "O processo Xvfb encerrou durante a inicialização."
+              cat /tmp/xvfb.log || true
+              exit 1
             fi
             sleep 1
           done
@@ -181,6 +227,7 @@ jobs:
             -camera-front none \
             -memory 4096 >/tmp/emulator.log 2>&1 &
           EMULATOR_PID=$!
+          echo "$EMULATOR_PID" > /tmp/motorola-emulator.pid
 
           if ! timeout 180 adb wait-for-device; then
             echo "ADB não detectou o emulador dentro de 3 minutos."
@@ -189,14 +236,16 @@ jobs:
           fi
 
           BOOTED=false
-          for i in $(seq 1 180); do
+          BOOT_DEADLINE=$((SECONDS + 900))
+          while [ "$SECONDS" -lt "$BOOT_DEADLINE" ]; do
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
               echo "O processo do emulador encerrou inesperadamente."
               tail -n 160 /tmp/emulator.log || true
               exit 1
             fi
 
-            if [ "$(timeout 15 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = "1" ]; then
+            BOOT_STATE="$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "$BOOT_STATE" = "1" ]; then
               BOOTED=true
               break
             fi
@@ -251,8 +300,9 @@ jobs:
             -threads \
             >/tmp/x11vnc.log 2>&1 &
           VNC_PID=$!
+          echo "$VNC_PID" > /tmp/motorola-vnc.pid
 
-          sleep 3
+          sleep 5
           if ! kill -0 "$VNC_PID" 2>/dev/null; then
             echo "O servidor VNC não iniciou."
             cat /tmp/x11vnc.log || true
@@ -276,6 +326,39 @@ jobs:
       - name: Keep Android session alive
         shell: bash
         run: |
+          set -euo pipefail
           MINUTES="${{ inputs.session_minutes }}"
+          END_TIME=$((SECONDS + MINUTES * 60))
           echo "Sessão ativa por até ${MINUTES} minutos."
-          sleep "$((MINUTES * 60))"
+
+          while [ "$SECONDS" -lt "$END_TIME" ]; do
+            if [ -f /tmp/motorola-emulator.pid ] && ! kill -0 "$(cat /tmp/motorola-emulator.pid)" 2>/dev/null; then
+              echo "O processo Android/emulador parou durante a sessão."
+              tail -n 160 /tmp/emulator.log || true
+              exit 1
+            fi
+            if [ -f /tmp/motorola-vnc.pid ] && ! kill -0 "$(cat /tmp/motorola-vnc.pid)" 2>/dev/null; then
+              echo "O servidor VNC parou durante a sessão."
+              cat /tmp/x11vnc.log || true
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          echo "===== RUNNER ====="
+          uname -a
+          df -h || true
+          echo "===== KVM ====="
+          ls -l /dev/kvm || true
+          echo "===== ADB ====="
+          adb devices -l || true
+          echo "===== XVFB ====="
+          tail -n 100 /tmp/xvfb.log 2>/dev/null || true
+          echo "===== ANDROID EMULATOR ====="
+          tail -n 180 /tmp/emulator.log 2>/dev/null || true
+          echo "===== VNC ====="
+          tail -n 100 /tmp/x11vnc.log 2>/dev/null || true
