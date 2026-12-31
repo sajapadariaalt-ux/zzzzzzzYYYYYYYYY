@@ -51,9 +51,11 @@ jobs:
           # Resolve o SDK instalado pela action e disponibiliza todas as ferramentas
           # também nesta etapa (cada etapa do GitHub Actions usa um shell novo).
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER_PATH="$(command -v sdkmanager)"
+          SDK_TOOLS_DIR="$(dirname "$SDKMANAGER_PATH")"
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export PATH="$SDK_ROOT/emulator:$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
+          export PATH="$SDK_ROOT/emulator:$SDK_TOOLS_DIR:$SDK_ROOT/platform-tools:$PATH"
 
           # setup-android@v4 aceita algumas licenças, mas sdkmanager pode exigir
           # outras licenças de pacotes. Aceita-as sem deixar o SIGPIPE do yes
