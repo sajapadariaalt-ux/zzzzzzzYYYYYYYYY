@@ -69,10 +69,10 @@ jobs:
           set_avd_value() {
             local key="$1"
             local value="$2"
-            if grep -q "^\${key}=" "$AVD_DIR/config.ini"; then
-              sed -i "s|^\${key}=.*|\${key}=\${value}|" "$AVD_DIR/config.ini"
+            if grep -q "^${key}=" "$AVD_DIR/config.ini"; then
+              sed -i "s|^${key}=.*|${key}=${value}|" "$AVD_DIR/config.ini"
             else
-              printf '%s=%s\\n' "$key" "$value" >> "$AVD_DIR/config.ini"
+              printf '%s=%s\n' "$key" "$value" >> "$AVD_DIR/config.ini"
             fi
           }
 
@@ -137,7 +137,7 @@ jobs:
               exit 1
             fi
 
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')" = "1" ]; then
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               BOOTED=true
               break
             fi
