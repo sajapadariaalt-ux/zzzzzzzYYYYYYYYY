@@ -115,20 +115,33 @@ jobs:
           test -x "$SDK_TOOLS_DIR/avdmanager"
           "$SDK_ROOT/emulator/emulator" -version
 
-          # Verifica as bibliotecas dinâmicas do QEMU antes de tentar iniciar
-          # o AVD, para que uma dependência ausente apareça nesta etapa.
-          QEMU_BIN="$(find "$SDK_ROOT/emulator" -type f -name qemu-system-x86_64 -print -quit)"
+          # O executável "emulator" é um launcher: ele configura LD_LIBRARY_PATH
+          # com as bibliotecas privadas em lib64/ e Qt antes de iniciar o QEMU.
+          # Executar ldd sem esse caminho produz falsos "not found" (como no run #5).
+          QEMU_BIN="$(find "$SDK_ROOT/emulator/qemu" -type f \
+            \\( -name qemu-system-x86_64 -o -name qemu-system-x86_64-headless \\) \
+            -print -quit)"
           if [ -z "$QEMU_BIN" ]; then
-            echo "Binário qemu-system-x86_64 não encontrado no pacote emulator."
+            echo "Binário QEMU x86_64 não encontrado em $SDK_ROOT/emulator/qemu."
+            find "$SDK_ROOT/emulator/qemu" -maxdepth 3 -type f -name 'qemu-system-*' -print || true
             exit 1
           fi
-          QEMU_LDD="$(ldd "$QEMU_BIN" 2>&1 || true)"
-          printf '%s\n' "$QEMU_LDD"
+
+          EMULATOR_LIBS="$SDK_ROOT/emulator/lib64:$SDK_ROOT/emulator/lib64/qt/lib"
+          if [ -d "$SDK_ROOT/emulator/lib64/gles_swiftshader" ]; then
+            EMULATOR_LIBS="$EMULATOR_LIBS:$SDK_ROOT/emulator/lib64/gles_swiftshader"
+          fi
+          QEMU_LDD="$(env LD_LIBRARY_PATH="$EMULATOR_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$QEMU_BIN" 2>&1 || true)"
+          printf '%s\\n' "$QEMU_LDD"
           if grep -q "not found" <<< "$QEMU_LDD"; then
-            echo "Há bibliotecas compartilhadas ausentes para o QEMU."
+            echo "Dependência ausente no QEMU mesmo com as bibliotecas oficiais do SDK no caminho."
             exit 1
           fi
-          echo "Android SDK e dependências dinâmicas do QEMU validados em: $SDK_ROOT"
+
+          # Testa o launcher oficial, que prepara o ambiente completo e seleciona
+          # o backend QEMU correto.
+          emulator -version >/dev/null
+          echo "Android SDK, launcher e dependências do QEMU validados em: $SDK_ROOT"
 
       - name: Create Motorola-style virtual device
         shell: bash
