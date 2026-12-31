@@ -186,6 +186,32 @@ jobs:
           emulator -version >/dev/null
           echo "Android SDK, launcher e dependências do QEMU validados em: $SDK_ROOT"
 
+      - name: Install scrcpy clean Android display
+        shell: bash
+        run: |
+          set -euo pipefail
+          SCRCPY_VERSION="5.2"
+          SCRCPY_ARCHIVE="$RUNNER_TEMP/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz"
+          SCRCPY_URL="https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz"
+          EXPECTED_SHA256="b5a13b73dd82d39dd2816b68e28c2f1ef8944d116b29b21b7f0ffd4cda174a9d"
+
+          curl --fail --location --retry 3 --retry-delay 3 "$SCRCPY_URL" --output "$SCRCPY_ARCHIVE"
+          echo "$EXPECTED_SHA256  $SCRCPY_ARCHIVE" | sha256sum --check -
+
+          SCRCPY_DIR="$RUNNER_TEMP/scrcpy"
+          mkdir -p "$SCRCPY_DIR"
+          tar -xzf "$SCRCPY_ARCHIVE" -C "$SCRCPY_DIR"
+          SCRCPY_BIN="$(find "$SCRCPY_DIR" -type f -name scrcpy -executable -print -quit)"
+          if [ -z "$SCRCPY_BIN" ]; then
+            echo "Binário scrcpy não encontrado no pacote oficial."
+            find "$SCRCPY_DIR" -maxdepth 3 -type f -print
+            exit 1
+          fi
+
+          "$SCRCPY_BIN" --version
+          echo "SCRCPY_BIN=$SCRCPY_BIN" >> "$GITHUB_ENV"
+          echo "scrcpy oficial v${SCRCPY_VERSION} instalado e checksum validado."
+
       - name: Create Motorola-style virtual device
         shell: bash
         run: |
@@ -286,7 +312,10 @@ jobs:
             exit 1
           fi
 
+          # Executa o Android sem a janela/toolbar do Emulator.
+          # A tela será exibida e controlada pelo scrcpy no Xvfb.
           emulator -avd Motorola_Edge_Profile \
+            -no-window \
             -gpu swiftshader \
             -no-audio \
             -no-boot-anim \
@@ -335,6 +364,29 @@ jobs:
           adb shell settings put system accelerometer_rotation 1
           adb shell settings put system screen_rotation 0
           echo "Android inicializado em landscape com rotação automática habilitada."
+
+          # O scrcpy exibe somente a tela do Android, sem a moldura e a barra
+          # lateral do Emulator. Mouse e teclado do VNC são encaminhados ao Android.
+          if [ -z "${SCRCPY_BIN:-}" ] || [ ! -x "$SCRCPY_BIN" ]; then
+            echo "Binário scrcpy não está disponível."
+            exit 1
+          fi
+          "$SCRCPY_BIN" \
+            --no-audio \
+            --fullscreen \
+            --max-size=1280 \
+            --video-bit-rate=4M \
+            >/tmp/scrcpy.log 2>&1 &
+          SCRCPY_PID=$!
+          echo "$SCRCPY_PID" > /tmp/motorola-scrcpy.pid
+
+          sleep 5
+          if ! kill -0 "$SCRCPY_PID" 2>/dev/null; then
+            echo "scrcpy encerrou durante a inicialização."
+            cat /tmp/scrcpy.log || true
+            exit 1
+          fi
+          echo "Tela limpa do Android aberta pelo scrcpy; toolbar do Emulator fora da captura."
 
       - name: Start authenticated VNC on Tailscale only
         shell: bash
@@ -416,6 +468,11 @@ jobs:
               cat /tmp/x11vnc.log || true
               exit 1
             fi
+            if [ -f /tmp/motorola-scrcpy.pid ] && ! kill -0 "$(cat /tmp/motorola-scrcpy.pid)" 2>/dev/null; then
+              echo "A janela limpa do Android (scrcpy) parou durante a sessão."
+              cat /tmp/scrcpy.log || true
+              exit 1
+            fi
             sleep 30
           done
 
@@ -434,5 +491,7 @@ jobs:
           tail -n 100 /tmp/xvfb.log 2>/dev/null || true
           echo "===== ANDROID EMULATOR ====="
           tail -n 180 /tmp/emulator.log 2>/dev/null || true
+          echo "===== SCRCPY ====="
+          tail -n 120 /tmp/scrcpy.log 2>/dev/null || true
           echo "===== VNC ====="
           tail -n 100 /tmp/x11vnc.log 2>/dev/null || true
