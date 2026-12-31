@@ -166,11 +166,6 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
           if [ ! -e /dev/kvm ]; then
-            echo "Este runner não disponibilizou /dev/kvm."
-            exit 1
-          fi
-
-          if [ ! -e /dev/kvm ]; then
             echo "Este runner não disponibilizou /dev/kvm; aceleração KVM indisponível."
             exit 1
           fi
@@ -214,8 +209,6 @@ jobs:
             cat /tmp/xvfb.log || true
             exit 1
           fi
-
-          emulator -accel-check
 
           emulator -avd Motorola_Edge_Profile \
             -gpu swiftshader \
@@ -277,7 +270,7 @@ jobs:
             exit 1
           fi
 
-          TAILSCALE_IP="$(tailscale ip -4 | head -n 1)"
+          TAILSCALE_IP="$(tailscale ip -4)"
           if [ -z "$TAILSCALE_IP" ]; then
             echo "Não foi possível obter o IP do Tailscale."
             exit 1
