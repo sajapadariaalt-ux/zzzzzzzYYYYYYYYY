@@ -15,6 +15,9 @@ on:
           - "120"
           - "150"
           - "180"
+          - "240"
+          - "300"
+          - "330"
 
 permissions:
   contents: read
@@ -27,7 +30,7 @@ jobs:
   android-remote:
     name: Start virtual Android
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
 
     steps:
       - name: Install X11 and VNC server
